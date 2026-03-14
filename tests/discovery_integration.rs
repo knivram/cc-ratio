@@ -13,9 +13,7 @@ fn init_repo_with_commit(dir: &std::path::Path) -> Repository {
     fs::write(dir.join("README.md"), "# test").unwrap();
     let tree_id = {
         let mut index = repo.index().unwrap();
-        index
-            .add_path(std::path::Path::new("README.md"))
-            .unwrap();
+        index.add_path(std::path::Path::new("README.md")).unwrap();
         index.write().unwrap();
         index.write_tree().unwrap()
     };
@@ -49,24 +47,15 @@ fn test_merge_base_simple() {
     fs::write(tmp.path().join("feature.txt"), "feature work").unwrap();
     let tree_id = {
         let mut index = repo.index().unwrap();
-        index
-            .add_path(std::path::Path::new("feature.txt"))
-            .unwrap();
+        index.add_path(std::path::Path::new("feature.txt")).unwrap();
         index.write().unwrap();
         index.write_tree().unwrap()
     };
     {
         let tree = repo.find_tree(tree_id).unwrap();
         let initial = repo.find_commit(initial_oid).unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &sig,
-            &sig,
-            "feature work",
-            &tree,
-            &[&initial],
-        )
-        .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "feature work", &tree, &[&initial])
+            .unwrap();
     }
 
     let mb = cc_ratio::discovery::repo::merge_base(&repo, "main").unwrap();
@@ -108,8 +97,7 @@ fn test_full_discovery_with_override() {
     let original_dir = std::env::current_dir().unwrap();
     std::env::set_current_dir(repo_tmp.path()).unwrap();
 
-    let ctx =
-        cc_ratio::discovery::discover("main", Some(session_tmp.path())).unwrap();
+    let ctx = cc_ratio::discovery::discover("main", Some(session_tmp.path())).unwrap();
 
     // Restore directory
     std::env::set_current_dir(&original_dir).unwrap();

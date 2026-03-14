@@ -6,8 +6,7 @@ use git2::{Oid, Repository};
 /// Open the git repository that contains the current working directory.
 /// Returns the repository and its root path.
 pub fn open_repo() -> Result<(Repository, PathBuf)> {
-    let repo = Repository::discover(".")
-        .context("not inside a git repository")?;
+    let repo = Repository::discover(".").context("not inside a git repository")?;
     let root = repo
         .workdir()
         .context("repository has no working directory (bare repo)")?
@@ -31,11 +30,7 @@ pub fn merge_base(repo: &Repository, base_branch: &str) -> Result<Oid> {
 
     let mb = repo
         .merge_base(base_commit.id(), head_commit.id())
-        .with_context(|| {
-            format!(
-                "could not find merge-base between '{base_branch}' and HEAD"
-            )
-        })?;
+        .with_context(|| format!("could not find merge-base between '{base_branch}' and HEAD"))?;
 
     Ok(mb)
 }

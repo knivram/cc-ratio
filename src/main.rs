@@ -6,7 +6,10 @@ use clap::Parser;
 use cc_ratio::discovery;
 
 #[derive(Parser, Debug)]
-#[command(name = "cc-ratio", about = "Determine Claude Code vs. human authorship ratio")]
+#[command(
+    name = "cc-ratio",
+    about = "Determine Claude Code vs. human authorship ratio"
+)]
 struct Args {
     /// Base branch to diff against
     #[arg(long, default_value = "main")]
