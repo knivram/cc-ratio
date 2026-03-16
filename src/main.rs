@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Parser;
 
-use cc_ratio::discovery;
+use cc_ratio::{discovery, session};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -31,6 +31,21 @@ fn main() -> Result<()> {
     println!("Session files:    {}", ctx.session_files.len());
     println!("Merge-base:       {}", ctx.merge_base);
     println!("Base branch:      {}", ctx.base_branch);
+
+    let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
+    println!();
+    println!("Claude patches: {}", patches.len());
+
+    if !patches.is_empty() {
+        println!();
+        for patch in patches {
+            let kind = match patch.kind {
+                session::PatchKind::Edit { .. } => "EDIT",
+                session::PatchKind::Write { .. } => "WRITE",
+            };
+            println!("{}  {:<5}  {}", patch.timestamp, kind, patch.file.display());
+        }
+    }
 
     Ok(())
 }
