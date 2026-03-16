@@ -26,7 +26,9 @@ mod tests {
     #[test]
     fn nested_path() {
         assert_eq!(
-            sanitize_path(Path::new("/Users/marvin/Documents/Private/Projects/cc-ratio")),
+            sanitize_path(Path::new(
+                "/Users/marvin/Documents/Private/Projects/cc-ratio"
+            )),
             "-Users-marvin-Documents-Private-Projects-cc-ratio"
         );
     }

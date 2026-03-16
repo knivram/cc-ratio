@@ -39,8 +39,12 @@ pub fn find_session_files(session_dir: &Path) -> Result<Vec<PathBuf>> {
     collect_jsonl_files(session_dir, &mut files)?;
 
     // Look inside subdirectories for subagent files
-    let entries = std::fs::read_dir(session_dir)
-        .with_context(|| format!("failed to read session directory: {}", session_dir.display()))?;
+    let entries = std::fs::read_dir(session_dir).with_context(|| {
+        format!(
+            "failed to read session directory: {}",
+            session_dir.display()
+        )
+    })?;
 
     for entry in entries {
         let entry = entry?;
