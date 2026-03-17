@@ -37,6 +37,13 @@ struct CandidateRange {
     end: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnchorBlock {
+    left_start: usize,
+    right_start: usize,
+    len: usize,
+}
+
 pub fn attribute_head(
     repo: &Repository,
     hunks: &[AuthoredHunk],
@@ -195,7 +202,33 @@ fn match_write_hunk(head_lines: &[String], hunk: &AuthoredHunk) -> Vec<usize> {
         return Vec::new();
     }
 
-    lcs_line_numbers(&hunk.lines, head_lines, 0)
+    let anchors = select_write_anchor_blocks(&hunk.lines, head_lines);
+    if anchors.is_empty() {
+        return filtered_lcs_line_numbers(&hunk.lines, head_lines, 0);
+    }
+
+    let mut matched = BTreeSet::new();
+    let mut left_start = 0;
+    let mut right_start = 0;
+
+    for anchor in anchors {
+        matched.extend(filtered_lcs_line_numbers(
+            &hunk.lines[left_start..anchor.left_start],
+            &head_lines[right_start..anchor.right_start],
+            right_start,
+        ));
+        matched.extend(line_numbers(anchor.right_start, anchor.len));
+        left_start = anchor.left_start + anchor.len;
+        right_start = anchor.right_start + anchor.len;
+    }
+
+    matched.extend(filtered_lcs_line_numbers(
+        &hunk.lines[left_start..],
+        &head_lines[right_start..],
+        right_start,
+    ));
+
+    matched.into_iter().collect()
 }
 
 fn load_head_file_lines(repo: &Repository, path: &Path) -> Result<Option<Vec<String>>> {
@@ -348,6 +381,13 @@ fn lcs_line_numbers(left: &[String], right: &[String], right_offset: usize) -> V
         .collect()
 }
 
+fn filtered_lcs_line_numbers(left: &[String], right: &[String], right_offset: usize) -> Vec<usize> {
+    stabilize_low_information_pairs(filter_low_information_pairs(&lcs_pairs(left, right), left), left, right)
+        .into_iter()
+        .map(|(_, right_idx)| right_offset + right_idx + 1)
+        .collect()
+}
+
 fn lcs_pairs(left: &[String], right: &[String]) -> Vec<(usize, usize)> {
     if left.is_empty() || right.is_empty() {
         return Vec::new();
@@ -380,6 +420,263 @@ fn lcs_pairs(left: &[String], right: &[String]) -> Vec<(usize, usize)> {
     }
 
     pairs
+}
+
+fn select_write_anchor_blocks(left: &[String], right: &[String]) -> Vec<AnchorBlock> {
+    let mut candidates = Vec::new();
+    for block_len in (1..=3).rev() {
+        candidates.extend(unique_anchor_blocks(left, right, block_len));
+    }
+
+    longest_increasing_anchor_blocks(&candidates)
+}
+
+fn unique_anchor_blocks(left: &[String], right: &[String], block_len: usize) -> Vec<AnchorBlock> {
+    if block_len == 0 || block_len > left.len() || block_len > right.len() {
+        return Vec::new();
+    }
+
+    let left_positions = block_positions(left, block_len);
+    let right_positions = block_positions(right, block_len);
+    let mut blocks = Vec::new();
+
+    for (block, left_starts) in left_positions {
+        if left_starts.len() != 1 || !is_informative_block(&block) {
+            continue;
+        }
+        let Some(right_starts) = right_positions.get(&block) else {
+            continue;
+        };
+        if right_starts.len() != 1 {
+            continue;
+        }
+
+        blocks.push(AnchorBlock {
+            left_start: left_starts[0],
+            right_start: right_starts[0],
+            len: block_len,
+        });
+    }
+
+    blocks
+}
+
+fn block_positions(lines: &[String], block_len: usize) -> HashMap<Vec<String>, Vec<usize>> {
+    let mut positions = HashMap::<Vec<String>, Vec<usize>>::new();
+    for start in 0..=lines.len() - block_len {
+        positions
+            .entry(lines[start..start + block_len].to_vec())
+            .or_default()
+            .push(start);
+    }
+    positions
+}
+
+fn longest_increasing_anchor_blocks(blocks: &[AnchorBlock]) -> Vec<AnchorBlock> {
+    if blocks.is_empty() {
+        return Vec::new();
+    }
+
+    let mut blocks = blocks.to_vec();
+    blocks.sort_by(|left, right| {
+        left.left_start
+            .cmp(&right.left_start)
+            .then_with(|| left.right_start.cmp(&right.right_start))
+            .then_with(|| right.len.cmp(&left.len))
+    });
+
+    let mut lengths = blocks.iter().map(|block| block.len).collect::<Vec<_>>();
+    let mut previous = vec![None::<usize>; blocks.len()];
+    let mut best_idx = 0usize;
+
+    for idx in 0..blocks.len() {
+        for prev_idx in 0..idx {
+            if blocks[prev_idx].left_start + blocks[prev_idx].len > blocks[idx].left_start
+                || blocks[prev_idx].right_start + blocks[prev_idx].len > blocks[idx].right_start
+            {
+                continue;
+            }
+            if lengths[prev_idx] + blocks[idx].len > lengths[idx] {
+                lengths[idx] = lengths[prev_idx] + blocks[idx].len;
+                previous[idx] = Some(prev_idx);
+            }
+        }
+
+        if lengths[idx] > lengths[best_idx] {
+            best_idx = idx;
+        }
+    }
+
+    let mut result = Vec::new();
+    let mut cursor = Some(best_idx);
+    while let Some(idx) = cursor {
+        result.push(blocks[idx]);
+        cursor = previous[idx];
+    }
+    result.reverse();
+    result
+}
+
+fn filter_low_information_pairs(
+    pairs: &[(usize, usize)],
+    left: &[String],
+) -> Vec<(usize, usize)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut filtered = Vec::new();
+    let mut run_start = 0usize;
+
+    while run_start < pairs.len() {
+        let mut run_end = run_start + 1;
+        while run_end < pairs.len()
+            && pairs[run_end].0 == pairs[run_end - 1].0 + 1
+            && pairs[run_end].1 == pairs[run_end - 1].1 + 1
+        {
+            run_end += 1;
+        }
+
+        let run = &pairs[run_start..run_end];
+        let keep_run = run.len() > 1 || run.iter().any(|(left_idx, _)| is_informative_line(&left[*left_idx]));
+        if keep_run {
+            filtered.extend_from_slice(run);
+        }
+
+        run_start = run_end;
+    }
+
+    filtered
+}
+
+fn stabilize_low_information_pairs(
+    pairs: Vec<(usize, usize)>,
+    left: &[String],
+    right: &[String],
+) -> Vec<(usize, usize)> {
+    if pairs.is_empty() {
+        return pairs;
+    }
+
+    let mut stabilized = pairs.clone();
+    let mut occupied = pairs.iter().copied().collect::<BTreeSet<_>>();
+    let mut run_start = 0usize;
+
+    while run_start < pairs.len() {
+        let mut run_end = run_start + 1;
+        while run_end < pairs.len()
+            && pairs[run_end].0 == pairs[run_end - 1].0 + 1
+            && pairs[run_end].1 == pairs[run_end - 1].1 + 1
+        {
+            run_end += 1;
+        }
+
+        let run = &pairs[run_start..run_end];
+        let informative_run = run
+            .iter()
+            .any(|(left_idx, _)| is_informative_line(&left[*left_idx]));
+        if informative_run {
+            let mut left_idx = run[0].0;
+            let mut right_idx = run[0].1;
+            while left_idx > 0
+                && right_idx > 0
+                && left[left_idx - 1] == right[right_idx - 1]
+                && !is_informative_line(&left[left_idx - 1])
+                && !occupied.contains(&(left_idx - 1, right_idx - 1))
+            {
+                left_idx -= 1;
+                right_idx -= 1;
+                occupied.insert((left_idx, right_idx));
+                stabilized.push((left_idx, right_idx));
+            }
+
+            let mut left_idx = run[run.len() - 1].0;
+            let mut right_idx = run[run.len() - 1].1;
+            while left_idx + 1 < left.len()
+                && right_idx + 1 < right.len()
+                && left[left_idx + 1] == right[right_idx + 1]
+                && !is_informative_line(&left[left_idx + 1])
+                && !occupied.contains(&(left_idx + 1, right_idx + 1))
+            {
+                left_idx += 1;
+                right_idx += 1;
+                occupied.insert((left_idx, right_idx));
+                stabilized.push((left_idx, right_idx));
+            }
+        }
+
+        run_start = run_end;
+    }
+
+    stabilized.sort_unstable();
+    recover_low_information_runs(stabilized, left, right)
+}
+
+fn recover_low_information_runs(
+    pairs: Vec<(usize, usize)>,
+    left: &[String],
+    right: &[String],
+) -> Vec<(usize, usize)> {
+    if pairs.is_empty() {
+        return pairs;
+    }
+
+    let mut recovered = pairs;
+    let mut occupied_left = recovered.iter().map(|(left_idx, _)| *left_idx).collect::<BTreeSet<_>>();
+    let mut occupied_right = recovered.iter().map(|(_, right_idx)| *right_idx).collect::<BTreeSet<_>>();
+    let mut left_idx = 0usize;
+
+    while left_idx < left.len() {
+        if is_informative_line(&left[left_idx]) {
+            left_idx += 1;
+            continue;
+        }
+
+        let run_start = left_idx;
+        while left_idx < left.len() && !is_informative_line(&left[left_idx]) {
+            left_idx += 1;
+        }
+        let run_end = left_idx;
+        if run_end - run_start < 2
+            || (run_start..run_end).any(|idx| occupied_left.contains(&idx))
+        {
+            continue;
+        }
+
+        let run = &left[run_start..run_end];
+        for right_start in find_subsequence_occurrences(right, run) {
+            let right_end = right_start + run.len();
+            if (right_start..right_end).any(|idx| occupied_right.contains(&idx)) {
+                continue;
+            }
+
+            for offset in 0..run.len() {
+                recovered.push((run_start + offset, right_start + offset));
+                occupied_left.insert(run_start + offset);
+                occupied_right.insert(right_start + offset);
+            }
+            break;
+        }
+    }
+
+    recovered.sort_unstable();
+    recovered
+}
+
+fn is_informative_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('<') && trimmed.ends_with('>') && !trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+
+    trimmed.chars().filter(|ch| ch.is_alphanumeric()).count() >= 3
+}
+
+fn is_informative_block(block: &[String]) -> bool {
+    block.iter().any(|line| is_informative_line(line))
 }
 
 fn normalized_lines(text: &str) -> Vec<String> {
@@ -517,6 +814,384 @@ mod tests {
         let hunk = write_hunk(&["alpha", "beta", "gamma", "delta"], 0);
 
         assert_eq!(match_write_hunk(&head, &hunk), vec![1, 2, 4]);
+    }
+
+    fn file_breakdown_fixture() -> (AuthoredHunk, Vec<String>, BTreeSet<usize>) {
+        let claude_written = r#"const files = [
+  { path: 'src/scanner/diff.rs', lines: 94, human: 12, claude: 82, mixed: 0 },
+  { path: 'src/scanner/classify.rs', lines: 67, human: 67, claude: 0, mixed: 0 },
+  { path: 'src/report/summary.rs', lines: 48, human: 5, claude: 38, mixed: 5 },
+  { path: 'src/main.rs', lines: 112, human: 92, claude: 14, mixed: 6 },
+  { path: 'src/cli/args.rs', lines: 31, human: 31, claude: 0, mixed: 0 },
+  { path: 'web/src/App.tsx', lines: 58, human: 22, claude: 28, mixed: 8 },
+  { path: 'web/src/components/Chart.tsx', lines: 41, human: 38, claude: 0, mixed: 3 },
+  { path: 'tests/integration.rs', lines: 71, human: 51, claude: 10, mixed: 10 },
+]
+
+function AuthorBar({ human, claude, mixed }: { human: number; claude: number; mixed: number }) {
+  const total = human + claude + mixed
+  return (
+    <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+      {human > 0 && (
+        <div className="bg-human" style={{ width: `${(human / total) * 100}%` }} />
+      )}
+      {claude > 0 && (
+        <div className="bg-claude" style={{ width: `${(claude / total) * 100}%` }} />
+      )}
+      {mixed > 0 && (
+        <div className="bg-mixed" style={{ width: `${(mixed / total) * 100}%` }} />
+      )}
+    </div>
+  )
+}
+
+function pct(n: number, total: number) {
+  const v = Math.round((n / total) * 100)
+  return v === 0 && n > 0 ? '<1' : String(v)
+}
+
+export function FileBreakdownSection() {
+  return (
+    <section className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8" id="files">
+      <div className="section-frame animate-reveal rounded-[2.3rem] px-5 py-8 sm:px-8 sm:py-10">
+        <div className="max-w-2xl">
+          <p className="mb-3 text-[0.72rem] uppercase tracking-[0.34em] text-signal">
+            Per-file detail
+          </p>
+          <h2 className="font-display text-4xl leading-tight text-ink sm:text-5xl">
+            Every file, attributed.
+          </h2>
+          <p className="mt-4 max-w-xl text-sm leading-7 text-ink/70 sm:text-base">
+            The summary is useful, but reviewers want to know which files to
+            scrutinize. The file-level view shows exactly where Claude
+            contributed.
+          </p>
+        </div>
+
+        <div className="mt-8 overflow-hidden rounded-[1.8rem] border border-black/10 bg-[#1a1714] text-paper shadow-[0_20px_70px_rgba(34,27,19,0.18)]">
+          {/* Table header */}
+          <div className="grid grid-cols-[1fr_4rem_4rem_4rem_4rem_8rem] items-center gap-2 border-b border-white/8 px-5 py-3 text-[0.62rem] uppercase tracking-[0.24em] text-paper/40 max-sm:hidden">
+            <span>File</span>
+            <span className="text-right">Lines</span>
+            <span className="text-right text-human">Human</span>
+            <span className="text-right text-claude">Claude</span>
+            <span className="text-right text-mixed">Mixed</span>
+            <span>Ratio</span>
+          </div>
+
+          {/* Rows */}
+          {files.map((f) => (
+            <div
+              key={f.path}
+              className="grid grid-cols-[1fr_4rem_4rem_4rem_4rem_8rem] items-center gap-2 border-b border-white/6 px-5 py-3 text-sm transition-colors last:border-b-0 hover:bg-white/4 max-sm:grid-cols-[1fr] max-sm:gap-1"
+            >
+              <code className="truncate text-[0.8rem] text-paper/80">{f.path}</code>
+
+              <span className="text-right text-paper/50 max-sm:hidden">{f.lines}</span>
+              <span className="text-right text-human/80 max-sm:hidden">
+                {pct(f.human, f.lines)}%
+              </span>
+              <span className="text-right text-claude/80 max-sm:hidden">
+                {pct(f.claude, f.lines)}%
+              </span>
+              <span className="text-right text-mixed/80 max-sm:hidden">
+                {pct(f.mixed, f.lines)}%
+              </span>
+
+              <AuthorBar human={f.human} claude={f.claude} mixed={f.mixed} />
+
+              {/* Mobile-only compact stats */}
+              <div className="flex gap-3 text-[0.68rem] text-paper/50 sm:hidden">
+                <span>{f.lines} lines</span>
+                <span className="text-human/70">{pct(f.human, f.lines)}% human</span>
+                <span className="text-claude/70">{pct(f.claude, f.lines)}% claude</span>
+              </div>
+            </div>
+          ))}
+
+          {/* Legend */}
+          <div className="flex flex-wrap gap-4 border-t border-white/8 px-5 py-3 text-[0.62rem] uppercase tracking-[0.24em] text-paper/40">
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-full bg-human" /> Human
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-full bg-claude" /> Claude
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-full bg-mixed" /> Mixed
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+"#;
+
+        let head = r#"const files = [
+  { path: 'src/scanner/diff.rs', lines: 94, human: 12, claude: 82, mixed: 0 },
+  { path: 'src/scanner/classify.rs', lines: 67, human: 67, claude: 0, mixed: 0 },
+  { path: 'src/report/summary.rs', lines: 48, human: 5, claude: 38, mixed: 5 },
+  { path: 'src/main.rs', lines: 112, human: 92, claude: 14, mixed: 6 },
+  { path: 'src/cli/args.rs', lines: 31, human: 31, claude: 0, mixed: 0 },
+  { path: 'web/src/App.tsx', lines: 58, human: 22, claude: 28, mixed: 8 },
+  { path: 'web/src/components/Chart.tsx', lines: 41, human: 38, claude: 0, mixed: 3 },
+  { path: 'tests/integration.rs', lines: 71, human: 51, claude: 10, mixed: 10 },
+]
+
+type FileEntry = (typeof files)[number]
+
+function toSegments(parts: number[], width: number) {
+  const scaled = parts.map((value) => (value / 100) * width)
+  const base = scaled.map((value) => Math.floor(value))
+  let remainder = width - base.reduce((sum, value) => sum + value, 0)
+
+  const order = scaled
+    .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+    .sort((a, b) => b.fraction - a.fraction)
+
+  for (const item of order) {
+    if (remainder === 0) {
+      break
+    }
+
+    base[item.index] += 1
+    remainder -= 1
+  }
+
+  return base
+}
+
+function barParts({
+  human,
+  claude,
+  mixed,
+  width,
+}: {
+  human: number
+  claude: number
+  mixed: number
+  width: number
+}) {
+  const total = human + claude + mixed
+  const [humanUnits, claudeUnits, mixedUnits] = toSegments(
+    [
+      Math.round((human / total) * 100),
+      Math.round((claude / total) * 100),
+      Math.round((mixed / total) * 100),
+    ],
+    width,
+  )
+  const emptyUnits = Math.max(0, width - humanUnits - claudeUnits - mixedUnits)
+
+  return {
+    human: '='.repeat(humanUnits),
+    claude: '#'.repeat(claudeUnits),
+    mixed: ':'.repeat(mixedUnits),
+    empty: '.'.repeat(emptyUnits),
+  }
+}
+
+function pad(value: string, width: number, direction: 'start' | 'end' = 'end') {
+  return direction === 'start' ? value.padStart(width, ' ') : value.padEnd(width, ' ')
+}
+
+function truncate(value: string, width: number) {
+  if (value.length <= width) {
+    return value
+  }
+
+  return `${value.slice(0, Math.max(0, width - 3))}...`
+}
+
+function TerminalRow({ file, index }: { file: FileEntry; index: number }) {
+  const bar = barParts({
+    human: file.human,
+    claude: file.claude,
+    mixed: file.mixed,
+    width: 18,
+  })
+  const rowIndex = pad(String(index + 1), 2, 'start')
+  const path = pad(truncate(file.path, 30), 30)
+  const lines = pad(String(file.lines), 5, 'start')
+  const human = pad(`${pct(file.human, file.lines)}%`, 5, 'start')
+  const claude = pad(`${pct(file.claude, file.lines)}%`, 6, 'start')
+  const mixed = pad(`${pct(file.mixed, file.lines)}%`, 5, 'start')
+  const flag = fileLabel(file).toUpperCase()
+
+  return (
+    <div className="whitespace-pre">
+      <span className="text-paper/28">@{rowIndex}</span>
+      <span className="text-paper/24">  &gt; </span>
+      <span className="text-paper/84">{path}</span>
+      <span className="text-paper/46">  {lines}</span>
+      <span className="text-human/82">  {human}</span>
+      <span className="text-claude/82">  {claude}</span>
+      <span className="text-mixed/82">  {mixed}</span>
+      <span className="text-paper/24">  [</span>
+      <span className="text-human">{bar.human}</span>
+      <span className="text-claude">{bar.claude}</span>
+      <span className="text-mixed">{bar.mixed}</span>
+      <span className="text-paper/14">{bar.empty}</span>
+      <span className="text-paper/24">]</span>
+      <span className="text-paper/42">  {flag}</span>
+    </div>
+  )
+}
+
+function pct(n: number, total: number) {
+  const v = Math.round((n / total) * 100)
+  return v === 0 && n > 0 ? '<1' : String(v)
+}
+
+function fileLabel(file: FileEntry) {
+  const claudeShare = Math.round((file.claude / file.lines) * 100)
+  const mixedShare = Math.round((file.mixed / file.lines) * 100)
+
+  if (claudeShare >= 60) {
+    return 'claude-heavy'
+  }
+
+  if (mixedShare >= 10) {
+    return 'shared-edit'
+  }
+
+  if (Math.round((file.human / file.lines) * 100) >= 80) {
+    return 'human-led'
+  }
+
+  return 'review'
+}
+
+export function FileBreakdownSection() {
+  return (
+    <section className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8" id="files">
+      <div className="section-frame animate-reveal rounded-[2.3rem] px-5 py-8 sm:px-8 sm:py-10">
+        <div className="max-w-2xl">
+          <p className="mb-3 text-[0.72rem] uppercase tracking-[0.34em] text-signal">
+            Per-file detail
+          </p>
+          <h2 className="font-display text-4xl leading-tight text-ink sm:text-5xl">
+            Every file, attributed.
+          </h2>
+          <p className="mt-4 max-w-xl text-sm leading-7 text-ink/70 sm:text-base">
+            The summary is useful, but reviewers want to know which files to
+            scrutinize. The file-level view shows exactly where Claude
+            contributed.
+          </p>
+        </div>
+
+        <div className="mt-8 overflow-hidden rounded-[1.85rem] border border-black/10 bg-[#1a1714] text-paper shadow-[0_24px_80px_rgba(37,29,20,0.2)]">
+          <div className="flex items-center gap-2 border-b border-white/8 bg-white/5 px-4 py-2.5">
+            <span className="size-3 rounded-full bg-[#ff5f57]" />
+            <span className="size-3 rounded-full bg-[#febc2e]" />
+            <span className="size-3 rounded-full bg-[#28c840]" />
+            <span className="ml-3 text-[0.65rem] text-paper/40">
+              cc-ratio --files --style tty
+            </span>
+          </div>
+
+          <pre className="overflow-x-auto p-5 text-[0.74rem] leading-[1.9] sm:p-6 sm:text-[0.78rem]">
+            <code className="block min-w-[74ch]">
+              <div className="whitespace-pre">
+                <span className="text-paper/32">$</span>{' '}
+                <span className="text-paper/90">
+                  cc-ratio inspect --base origin/main --group files
+                </span>
+              </div>
+              <div className="whitespace-pre text-paper/45">
+                8 files changed . detailed attribution report
+              </div>
+              <div className="whitespace-pre text-paper/45">
+                key: <span className="text-human">= human</span>{' '}
+                <span className="text-claude"># claude</span>{' '}
+                <span className="text-mixed">: mixed</span>
+              </div>
+
+              <div className="whitespace-pre text-paper/30">{`
+──────────────────────────────────────────────────────────────────────────────────────
+`}</div>
+
+              <div className="whitespace-pre font-semibold text-paper/68">
+                FILE BREAKDOWN
+              </div>
+              <div className="whitespace-pre text-paper/34">
+                {'#  PATH'.padEnd(37, ' ')}
+                {'LINES'.padStart(7, ' ')}
+                {'HUMAN'.padStart(8, ' ')}
+                {'CLAUDE'.padStart(9, ' ')}
+                {'MIXED'.padStart(8, ' ')}  ATTRIBUTION            FLAG
+              </div>
+
+              {files.map((file, index) => (
+                <TerminalRow file={file} index={index} key={file.path} />
+              ))}
+
+              <div className="whitespace-pre text-paper/30">{`
+──────────────────────────────────────────────────────────────────────────────────────
+`}</div>
+
+              <div className="whitespace-pre text-paper/45">
+                review hint: start with <span className="text-claude">CLAUDE-HEAVY</span>{' '}
+                and <span className="text-mixed">SHARED-EDIT</span> files first
+              </div>
+              <div className="whitespace-pre">
+                <span className="text-paper/30">$</span>{' '}
+                <span className="inline-block h-[1.1em] w-[0.55em] animate-pulse bg-paper/70 align-middle" />
+              </div>
+            </code>
+          </pre>
+        </div>
+      </div>
+    </section>
+  )
+}
+"#;
+
+        let expected = [
+            1usize, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 46, 92, 108, 109, 110, 111, 112, 113, 114,
+            115, 116, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+            151, 152, 153, 162, 163, 179, 180, 214, 215, 216, 217, 218,
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+
+        (
+            AuthoredHunk {
+                file: PathBuf::from("src/example.rs"),
+                patch_index: 0,
+                kind: AuthoredHunkKind::Write,
+                lines: claude_written.lines().map(str::to_owned).collect(),
+                leading_context: Vec::new(),
+                trailing_context: Vec::new(),
+            },
+            head.lines().map(str::to_owned).collect(),
+            expected,
+        )
+    }
+
+    #[test]
+    fn write_hunk_matches_real_world_file_breakdown_oracle() {
+        let (hunk, head, expected) = file_breakdown_fixture();
+
+        let actual = match_write_hunk(&head, &hunk)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn write_hunk_keeps_problematic_real_world_terminal_lines() {
+        let (hunk, head, _) = file_breakdown_fixture();
+
+        let actual = match_write_hunk(&head, &hunk)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+
+        assert!(actual.contains(&179));
+        assert!(actual.contains(&180));
+        assert!(!actual.contains(&187));
     }
 
     #[test]
