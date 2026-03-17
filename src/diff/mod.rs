@@ -24,6 +24,18 @@ pub enum AuthoredHunkKind {
     Write,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectedChangeTag {
+    Equal,
+    Insert,
+}
+
+#[derive(Debug)]
+struct ProjectedChange {
+    tag: ProjectedChangeTag,
+    line: String,
+}
+
 /// Extract ordered authored hunks from Claude patches.
 pub fn extract_authored_hunks(patches: &[ClaudePatch]) -> Vec<AuthoredHunk> {
     patches
@@ -54,86 +66,89 @@ fn extract_edit_hunks(
     new_text: &str,
 ) -> Vec<AuthoredHunk> {
     let diff = TextDiff::from_lines(old_text, new_text);
-    let new_lines = normalized_lines(new_text);
+    let projected_changes: Vec<ProjectedChange> = diff
+        .iter_all_changes()
+        .filter_map(|change| match change.tag() {
+            ChangeTag::Equal => Some(ProjectedChange {
+                tag: ProjectedChangeTag::Equal,
+                line: normalize_line(change.value()),
+            }),
+            ChangeTag::Insert => Some(ProjectedChange {
+                tag: ProjectedChangeTag::Insert,
+                line: normalize_line(change.value()),
+            }),
+            ChangeTag::Delete => None,
+        })
+        .collect();
     let mut hunks = Vec::new();
-    let mut current_start = None;
-    let mut current_lines = Vec::new();
+    let mut idx = 0;
 
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            ChangeTag::Insert => {
-                let new_index = change
-                    .new_index()
-                    .expect("insert changes from new text always have a new index");
-
-                if current_start.is_none() {
-                    current_start = Some(new_index);
-                }
-
-                current_lines.push(normalize_line(change.to_string()));
-            }
-            ChangeTag::Equal => {
-                finalize_current_hunk(
-                    &mut hunks,
-                    file,
-                    patch_index,
-                    &new_lines,
-                    &mut current_start,
-                    &mut current_lines,
-                );
-            }
-            ChangeTag::Delete => {}
+    while idx < projected_changes.len() {
+        if projected_changes[idx].tag != ProjectedChangeTag::Insert {
+            idx += 1;
+            continue;
         }
-    }
 
-    finalize_current_hunk(
-        &mut hunks,
-        file,
-        patch_index,
-        &new_lines,
-        &mut current_start,
-        &mut current_lines,
-    );
+        let start = idx;
+        while idx < projected_changes.len()
+            && projected_changes[idx].tag == ProjectedChangeTag::Insert
+        {
+            idx += 1;
+        }
+        let end = idx;
+
+        hunks.push(AuthoredHunk {
+            file: file.to_path_buf(),
+            patch_index,
+            kind: AuthoredHunkKind::Edit,
+            lines: projected_changes[start..end]
+                .iter()
+                .map(|change| change.line.clone())
+                .collect(),
+            leading_context: collect_leading_context(&projected_changes, start),
+            trailing_context: collect_trailing_context(&projected_changes, end),
+        });
+    }
 
     hunks
 }
 
-fn finalize_current_hunk(
-    hunks: &mut Vec<AuthoredHunk>,
-    file: &std::path::Path,
-    patch_index: usize,
-    new_lines: &[String],
-    current_start: &mut Option<usize>,
-    current_lines: &mut Vec<String>,
-) {
-    let Some(start) = current_start.take() else {
-        return;
-    };
+fn collect_leading_context(projected_changes: &[ProjectedChange], start: usize) -> Vec<String> {
+    let mut context = Vec::new();
+    let mut idx = start;
 
-    if current_lines.is_empty() {
-        return;
+    while idx > 0 && context.len() < CONTEXT_RADIUS {
+        idx -= 1;
+        if projected_changes[idx].tag != ProjectedChangeTag::Equal {
+            break;
+        }
+        context.push(projected_changes[idx].line.clone());
     }
 
-    let line_count = current_lines.len();
-    let end = start + line_count;
-    let leading_start = start.saturating_sub(CONTEXT_RADIUS);
-    let trailing_end = usize::min(new_lines.len(), end + CONTEXT_RADIUS);
+    context.reverse();
+    context
+}
 
-    hunks.push(AuthoredHunk {
-        file: file.to_path_buf(),
-        patch_index,
-        kind: AuthoredHunkKind::Edit,
-        lines: std::mem::take(current_lines),
-        leading_context: new_lines[leading_start..start].to_vec(),
-        trailing_context: new_lines[end..trailing_end].to_vec(),
-    });
+fn collect_trailing_context(projected_changes: &[ProjectedChange], end: usize) -> Vec<String> {
+    let mut context = Vec::new();
+    let mut idx = end;
+
+    while idx < projected_changes.len() && context.len() < CONTEXT_RADIUS {
+        if projected_changes[idx].tag != ProjectedChangeTag::Equal {
+            break;
+        }
+        context.push(projected_changes[idx].line.clone());
+        idx += 1;
+    }
+
+    context
 }
 
 fn normalized_lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-fn normalize_line(line: String) -> String {
+fn normalize_line(line: &str) -> String {
     line.trim_end_matches(['\r', '\n']).to_owned()
 }
 
@@ -200,9 +215,9 @@ mod tests {
         assert_eq!(hunks.len(), 2);
         assert_eq!(hunks[0].lines, vec!["B"]);
         assert_eq!(hunks[0].leading_context, vec!["a"]);
-        assert_eq!(hunks[0].trailing_context, vec!["c", "D", "e"]);
+        assert_eq!(hunks[0].trailing_context, vec!["c"]);
         assert_eq!(hunks[1].lines, vec!["D"]);
-        assert_eq!(hunks[1].leading_context, vec!["a", "B", "c"]);
+        assert_eq!(hunks[1].leading_context, vec!["c"]);
         assert_eq!(hunks[1].trailing_context, vec!["e"]);
     }
 
@@ -286,5 +301,21 @@ mod tests {
         assert_eq!(hunks[1].lines, vec!["TAIL"]);
         assert_eq!(hunks[1].leading_context, vec!["top", "middle", "bottom"]);
         assert!(hunks[1].trailing_context.is_empty());
+    }
+
+    #[test]
+    fn context_excludes_authored_lines_from_neighboring_hunks() {
+        let hunks = extract_authored_hunks(&[edit_patch(
+            "start\nold-a\nmiddle\nold-b\nend\n",
+            "start\nnew-a\nmiddle\nnew-b\nend\n",
+        )]);
+
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].lines, vec!["new-a"]);
+        assert_eq!(hunks[0].leading_context, vec!["start"]);
+        assert_eq!(hunks[0].trailing_context, vec!["middle"]);
+        assert_eq!(hunks[1].lines, vec!["new-b"]);
+        assert_eq!(hunks[1].leading_context, vec!["middle"]);
+        assert_eq!(hunks[1].trailing_context, vec!["end"]);
     }
 }
