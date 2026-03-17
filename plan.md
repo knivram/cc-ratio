@@ -131,6 +131,7 @@ Aggregate results:
 | Claude writes, human deletes some lines | Deleted lines don't exist in HEAD, ignored. Remaining lines keep Claude tag |
 | Multiple Claude patches on same file region | Process patches in order. Later patch overwrites earlier attribution |
 | Human edits between two Claude sessions | Each patch is self-contained, interleaving doesn't matter |
+| Claude deletes a file via `Bash` (e.g. `rm src/foo.rs`) | **Not tracked.** The session parser only recognizes `Edit` and `Write` tool names. Deletions happen via the `Bash` tool and are currently ignored. The deleted file will show up in the git diff but all its removed lines will be attributed to Human. Skip for v1. |
 | Claude writes via `Bash` (e.g. `cat > file`) | Low priority. Could parse bash commands, but skip for v1 |
 | Session files from a different branch | Filter by checking if patch content appears in the branch diff at all |
 | Fuzzy matches (whitespace changes, reformatting) | v1: strict matching. v2: normalize whitespace before comparison |
