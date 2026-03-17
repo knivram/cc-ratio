@@ -35,12 +35,21 @@ struct PendingPatch {
     tool_use_id: String,
     session_file: PathBuf,
     cwd: Option<PathBuf>,
+    assistant_line_no: usize,
+    tool_use_index: usize,
 }
 
 #[derive(Clone, Copy)]
 struct RecordContext<'a> {
     session_file: &'a Path,
     line_no: usize,
+}
+
+#[derive(Debug)]
+struct OrderedPatch {
+    patch: ClaudePatch,
+    assistant_line_no: usize,
+    tool_use_index: usize,
 }
 
 pub fn parse_session_files(
@@ -82,13 +91,15 @@ pub fn parse_session_files(
     }
 
     patches.sort_by(|left, right| {
-        left.timestamp
-            .cmp(&right.timestamp)
-            .then_with(|| left.session_file.cmp(&right.session_file))
-            .then_with(|| left.tool_use_id.cmp(&right.tool_use_id))
+        left.patch
+            .timestamp
+            .cmp(&right.patch.timestamp)
+            .then_with(|| left.patch.session_file.cmp(&right.patch.session_file))
+            .then_with(|| left.assistant_line_no.cmp(&right.assistant_line_no))
+            .then_with(|| left.tool_use_index.cmp(&right.tool_use_index))
     });
 
-    Ok(patches)
+    Ok(patches.into_iter().map(|ordered| ordered.patch).collect())
 }
 
 fn parse_assistant_record(
@@ -100,7 +111,7 @@ fn parse_assistant_record(
         return Ok(());
     };
 
-    for block in content {
+    for (tool_use_index, block) in content.iter().enumerate() {
         if block.get("type").and_then(Value::as_str) != Some("tool_use") {
             continue;
         }
@@ -154,6 +165,8 @@ fn parse_assistant_record(
                 tool_use_id,
                 session_file: ctx.session_file.to_path_buf(),
                 cwd,
+                assistant_line_no: ctx.line_no,
+                tool_use_index,
             },
         );
     }
@@ -166,7 +179,7 @@ fn parse_user_record(
     record: &Value,
     pending: &mut HashMap<String, PendingPatch>,
     repo_root: &Path,
-    patches: &mut Vec<ClaudePatch>,
+    patches: &mut Vec<OrderedPatch>,
 ) -> Result<()> {
     let Some(content) = message_content(record) else {
         return Ok(());
@@ -201,7 +214,7 @@ fn build_patch(
     pending: PendingPatch,
     repo_root: &Path,
     ctx: RecordContext<'_>,
-) -> Result<Option<ClaudePatch>> {
+) -> Result<Option<OrderedPatch>> {
     let file_path = PathBuf::from(&pending.file_path);
     let absolute_path = if file_path.is_absolute() {
         normalize_path(&file_path)
@@ -219,12 +232,16 @@ fn build_patch(
         return Ok(None);
     };
 
-    Ok(Some(ClaudePatch {
-        file: relative_path.to_path_buf(),
-        kind: pending.kind,
-        timestamp: pending.timestamp,
-        tool_use_id: pending.tool_use_id,
-        session_file: pending.session_file,
+    Ok(Some(OrderedPatch {
+        patch: ClaudePatch {
+            file: relative_path.to_path_buf(),
+            kind: pending.kind,
+            timestamp: pending.timestamp,
+            tool_use_id: pending.tool_use_id,
+            session_file: pending.session_file,
+        },
+        assistant_line_no: pending.assistant_line_no,
+        tool_use_index: pending.tool_use_index,
     }))
 }
 
@@ -378,6 +395,17 @@ mod tests {
             "type": "user",
             "message": {
                 "content": [block]
+            }
+        })
+    }
+
+    fn assistant_tool_uses(timestamp: &str, cwd: &Path, tool_uses: Vec<Value>) -> Value {
+        json!({
+            "type": "assistant",
+            "timestamp": timestamp,
+            "cwd": cwd,
+            "message": {
+                "content": tool_uses
             }
         })
     }
@@ -655,6 +683,55 @@ mod tests {
         assert_eq!(patches.len(), 2);
         assert_eq!(patches[0].file, PathBuf::from("src/a.rs"));
         assert_eq!(patches[1].file, PathBuf::from("src/b.rs"));
+    }
+
+    #[test]
+    fn preserves_tool_use_order_when_timestamps_match() {
+        let tmp = TempDir::new().unwrap();
+        let repo_root = tmp.path().join("repo");
+        fs::create_dir_all(repo_root.join("src")).unwrap();
+        let session_file = tmp.path().join("session.jsonl");
+        let first_file = repo_root.join("src").join("first.rs");
+        let second_file = repo_root.join("src").join("second.rs");
+
+        write_session_file(
+            &session_file,
+            &[
+                assistant_tool_uses(
+                    "2026-03-14T12:00:00Z",
+                    &repo_root,
+                    vec![
+                        edit_tool_use("toolu_z", &first_file),
+                        edit_tool_use("toolu_a", &second_file),
+                    ],
+                ),
+                json!({
+                    "type": "user",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_a",
+                                "content": "ok"
+                            },
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_z",
+                                "content": "ok"
+                            }
+                        ]
+                    }
+                }),
+            ],
+        );
+
+        let patches = parse_session_files(std::slice::from_ref(&session_file), &repo_root).unwrap();
+
+        assert_eq!(patches.len(), 2);
+        assert_eq!(patches[0].tool_use_id, "toolu_z");
+        assert_eq!(patches[0].file, PathBuf::from("src/first.rs"));
+        assert_eq!(patches[1].tool_use_id, "toolu_a");
+        assert_eq!(patches[1].file, PathBuf::from("src/second.rs"));
     }
 
     #[test]
