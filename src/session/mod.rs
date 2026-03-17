@@ -49,9 +49,9 @@ pub fn parse_session_files(
 ) -> Result<Vec<ClaudePatch>> {
     let normalized_repo_root = normalize_path(repo_root);
     let mut patches = Vec::new();
-    let mut pending = HashMap::new();
 
     for session_file in session_files {
+        let mut pending = HashMap::new();
         let file = File::open(session_file)
             .with_context(|| format!("failed to open session file: {}", session_file.display()))?;
         let reader = BufReader::new(file);
@@ -655,6 +655,30 @@ mod tests {
         assert_eq!(patches.len(), 2);
         assert_eq!(patches[0].file, PathBuf::from("src/a.rs"));
         assert_eq!(patches[1].file, PathBuf::from("src/b.rs"));
+    }
+
+    #[test]
+    fn does_not_match_tool_results_across_session_files() {
+        let tmp = TempDir::new().unwrap();
+        let repo_root = tmp.path().join("repo");
+        fs::create_dir_all(repo_root.join("src")).unwrap();
+        let session_a = tmp.path().join("a.jsonl");
+        let session_b = tmp.path().join("b.jsonl");
+        let file_path = repo_root.join("src").join("lib.rs");
+
+        write_session_file(
+            &session_a,
+            &[assistant_tool_use(
+                "2026-03-14T12:00:00Z",
+                &repo_root,
+                edit_tool_use("toolu_shared", &file_path),
+            )],
+        );
+        write_session_file(&session_b, &[user_tool_result("toolu_shared", None)]);
+
+        let patches = parse_session_files(&[session_a, session_b], &repo_root).unwrap();
+
+        assert!(patches.is_empty());
     }
 
     #[test]
