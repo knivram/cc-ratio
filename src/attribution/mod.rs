@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -202,33 +203,15 @@ fn match_write_hunk(head_lines: &[String], hunk: &AuthoredHunk) -> Vec<usize> {
         return Vec::new();
     }
 
-    let anchors = select_write_anchor_blocks(&hunk.lines, head_lines);
-    if anchors.is_empty() {
-        return filtered_lcs_line_numbers(&hunk.lines, head_lines, 0);
-    }
+    let mut matched = initial_write_pairs(&hunk.lines, head_lines);
+    matched.extend(recover_shape_gap_pairs(&hunk.lines, head_lines, &matched));
+    matched.sort_unstable();
+    matched.dedup();
 
-    let mut matched = BTreeSet::new();
-    let mut left_start = 0;
-    let mut right_start = 0;
-
-    for anchor in anchors {
-        matched.extend(filtered_lcs_line_numbers(
-            &hunk.lines[left_start..anchor.left_start],
-            &head_lines[right_start..anchor.right_start],
-            right_start,
-        ));
-        matched.extend(line_numbers(anchor.right_start, anchor.len));
-        left_start = anchor.left_start + anchor.len;
-        right_start = anchor.right_start + anchor.len;
-    }
-
-    matched.extend(filtered_lcs_line_numbers(
-        &hunk.lines[left_start..],
-        &head_lines[right_start..],
-        right_start,
-    ));
-
-    matched.into_iter().collect()
+    matched
+        .into_iter()
+        .map(|(_, right_idx)| right_idx + 1)
+        .collect()
 }
 
 fn load_head_file_lines(repo: &Repository, path: &Path) -> Result<Option<Vec<String>>> {
@@ -381,10 +364,146 @@ fn lcs_line_numbers(left: &[String], right: &[String], right_offset: usize) -> V
         .collect()
 }
 
-fn filtered_lcs_line_numbers(left: &[String], right: &[String], right_offset: usize) -> Vec<usize> {
-    stabilize_low_information_pairs(filter_low_information_pairs(&lcs_pairs(left, right), left), left, right)
+fn filtered_lcs_pairs(left: &[String], right: &[String]) -> Vec<(usize, usize)> {
+    stabilize_low_information_pairs(
+        filter_low_information_pairs(&lcs_pairs(left, right), left),
+        left,
+        right,
+    )
+}
+
+fn initial_write_pairs(left: &[String], right: &[String]) -> Vec<(usize, usize)> {
+    let anchors = select_write_anchor_blocks(left, right);
+    if anchors.is_empty() {
+        return filtered_lcs_pairs(left, right);
+    }
+
+    let mut matched = Vec::new();
+    let mut left_start = 0;
+    let mut right_start = 0;
+
+    for anchor in anchors {
+        matched.extend(offset_pairs(
+            filtered_lcs_pairs(
+                &left[left_start..anchor.left_start],
+                &right[right_start..anchor.right_start],
+            ),
+            left_start,
+            right_start,
+        ));
+        matched.extend(
+            (0..anchor.len).map(|offset| (anchor.left_start + offset, anchor.right_start + offset)),
+        );
+        left_start = anchor.left_start + anchor.len;
+        right_start = anchor.right_start + anchor.len;
+    }
+
+    matched.extend(offset_pairs(
+        filtered_lcs_pairs(&left[left_start..], &right[right_start..]),
+        left_start,
+        right_start,
+    ));
+
+    matched.sort_unstable();
+    matched.dedup();
+    matched
+}
+
+fn recover_shape_gap_pairs(
+    left: &[String],
+    right: &[String],
+    matched_pairs: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let mut recovered = Vec::new();
+    let mut previous = None::<(usize, usize)>;
+
+    for current in matched_pairs
+        .iter()
+        .copied()
+        .chain(std::iter::once((left.len(), right.len())))
+    {
+        let left_start = previous.map_or(0, |(left_idx, _)| left_idx + 1);
+        let right_start = previous.map_or(0, |(_, right_idx)| right_idx + 1);
+        let left_end = current.0;
+        let right_end = current.1;
+
+        if left_start < left_end && right_start < right_end {
+            recovered.extend(offset_pairs(
+                recover_shape_pairs_in_gap(
+                    &left[left_start..left_end],
+                    &right[right_start..right_end],
+                    false,
+                ),
+                left_start,
+                right_start,
+            ));
+        }
+
+        previous = Some(current);
+    }
+
+    recovered
+}
+
+fn recover_shape_pairs_in_gap(
+    left: &[String],
+    right: &[String],
+    allow_raw_fallback: bool,
+) -> Vec<(usize, usize)> {
+    if left.is_empty() || right.is_empty() {
+        return Vec::new();
+    }
+
+    let anchors = select_shape_anchor_blocks(left, right);
+    if anchors.is_empty() {
+        return allow_raw_fallback
+            .then(|| lcs_pairs(left, right))
+            .unwrap_or_default();
+    }
+
+    let mut recovered = Vec::new();
+    let mut left_start = 0;
+    let mut right_start = 0;
+
+    for anchor in anchors {
+        recovered.extend(offset_pairs(
+            recover_shape_pairs_in_gap(
+                &left[left_start..anchor.left_start],
+                &right[right_start..anchor.right_start],
+                true,
+            ),
+            left_start,
+            right_start,
+        ));
+        recovered.extend(offset_pairs(
+            lcs_pairs(
+                &left[anchor.left_start..anchor.left_start + anchor.len],
+                &right[anchor.right_start..anchor.right_start + anchor.len],
+            ),
+            anchor.left_start,
+            anchor.right_start,
+        ));
+        left_start = anchor.left_start + anchor.len;
+        right_start = anchor.right_start + anchor.len;
+    }
+
+    recovered.extend(offset_pairs(
+        recover_shape_pairs_in_gap(&left[left_start..], &right[right_start..], true),
+        left_start,
+        right_start,
+    ));
+
+    recovered
+}
+
+fn offset_pairs(
+    pairs: Vec<(usize, usize)>,
+    left_offset: usize,
+    right_offset: usize,
+) -> Vec<(usize, usize)> {
+    pairs
         .into_iter()
-        .map(|(_, right_idx)| right_offset + right_idx + 1)
+        .map(|(left_idx, right_idx)| (left_offset + left_idx, right_offset + right_idx))
         .collect()
 }
 
@@ -428,6 +547,8 @@ fn select_write_anchor_blocks(left: &[String], right: &[String]) -> Vec<AnchorBl
         candidates.extend(unique_anchor_blocks(left, right, block_len));
     }
 
+    candidates.sort_unstable_by_key(|block| (block.left_start, block.right_start, block.len));
+    candidates.dedup();
     longest_increasing_anchor_blocks(&candidates)
 }
 
@@ -451,9 +572,100 @@ fn unique_anchor_blocks(left: &[String], right: &[String], block_len: usize) -> 
             continue;
         }
 
+        if let Some(anchor) = trim_exact_anchor_block(&block, left_starts[0], right_starts[0]) {
+            blocks.push(anchor);
+        }
+    }
+
+    blocks
+}
+
+fn trim_exact_anchor_block(
+    block: &[String],
+    left_start: usize,
+    right_start: usize,
+) -> Option<AnchorBlock> {
+    let mut start = 0usize;
+    let mut end = block.len();
+
+    while start < end && !is_informative_line(&block[start]) {
+        start += 1;
+    }
+    while end > start && !is_informative_line(&block[end - 1]) {
+        end -= 1;
+    }
+
+    (start < end).then_some(AnchorBlock {
+        left_start: left_start + start,
+        right_start: right_start + start,
+        len: end - start,
+    })
+}
+
+fn select_shape_anchor_blocks(left: &[String], right: &[String]) -> Vec<AnchorBlock> {
+    let left_shapes = left.iter().map(|line| line_shape(line)).collect::<Vec<_>>();
+    let right_shapes = right
+        .iter()
+        .map(|line| line_shape(line))
+        .collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+
+    for block_len in (3..=5).rev() {
+        candidates.extend(unique_shape_anchor_blocks(
+            left,
+            right,
+            &left_shapes,
+            &right_shapes,
+            block_len,
+        ));
+    }
+
+    longest_increasing_anchor_blocks(&candidates)
+}
+
+fn unique_shape_anchor_blocks(
+    left: &[String],
+    right: &[String],
+    left_shapes: &[String],
+    right_shapes: &[String],
+    block_len: usize,
+) -> Vec<AnchorBlock> {
+    if block_len == 0 || block_len > left.len() || block_len > right.len() {
+        return Vec::new();
+    }
+
+    let left_positions = block_positions(left_shapes, block_len);
+    let right_positions = block_positions(right_shapes, block_len);
+    let mut blocks = Vec::new();
+
+    for (shape_block, left_starts) in left_positions {
+        if left_starts.len() != 1 {
+            continue;
+        }
+        let Some(right_starts) = right_positions.get(&shape_block) else {
+            continue;
+        };
+        if right_starts.len() != 1 {
+            continue;
+        }
+
+        let left_start = left_starts[0];
+        let right_start = right_starts[0];
+        if !is_informative_block(&left[left_start..left_start + block_len]) {
+            continue;
+        }
+
+        let exact_overlap = left[left_start..left_start + block_len]
+            .iter()
+            .zip(&right[right_start..right_start + block_len])
+            .any(|(left_line, right_line)| left_line == right_line);
+        if !exact_overlap {
+            continue;
+        }
+
         blocks.push(AnchorBlock {
-            left_start: left_starts[0],
-            right_start: right_starts[0],
+            left_start,
+            right_start,
             len: block_len,
         });
     }
@@ -461,11 +673,69 @@ fn unique_anchor_blocks(left: &[String], right: &[String], block_len: usize) -> 
     blocks
 }
 
-fn block_positions(lines: &[String], block_len: usize) -> HashMap<Vec<String>, Vec<usize>> {
-    let mut positions = HashMap::<Vec<String>, Vec<usize>>::new();
-    for start in 0..=lines.len() - block_len {
+fn line_shape(line: &str) -> String {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return "blank".to_string();
+    }
+    if trimmed.starts_with("{/*") {
+        return "comment".to_string();
+    }
+    if trimmed.starts_with("</") && trimmed.ends_with('>') {
+        return format!("close:{}", &trimmed[2..trimmed.len() - 1]);
+    }
+    if let Some(stripped) = trimmed.strip_prefix('<') {
+        let tag = stripped
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .trim_end_matches('>');
+        let kind = if trimmed.contains("</") {
+            "inline"
+        } else if trimmed.ends_with("/>") {
+            "self"
+        } else {
+            "open"
+        };
+        return format!("{kind}:{tag}");
+    }
+    if matches!(trimmed, "}" | ")" | "]))}" | "]") {
+        return format!("punct:{trimmed}");
+    }
+    if trimmed.starts_with("export function ") {
+        return "export-fn".to_string();
+    }
+    if trimmed.starts_with("function ") {
+        return "fn".to_string();
+    }
+    if trimmed.starts_with("return") {
+        return "return".to_string();
+    }
+    if trimmed.starts_with("const ") {
+        return "const".to_string();
+    }
+    if trimmed.starts_with("type ") {
+        return "type".to_string();
+    }
+    if trimmed.starts_with("if ") || trimmed.starts_with("if(") || trimmed.starts_with("if (") {
+        return "if".to_string();
+    }
+    if trimmed.starts_with("{files.map") {
+        return "map".to_string();
+    }
+
+    "text".to_string()
+}
+
+fn block_positions<T>(items: &[T], block_len: usize) -> HashMap<Vec<T>, Vec<usize>>
+where
+    T: Clone + Eq + Hash,
+{
+    let mut positions = HashMap::<Vec<T>, Vec<usize>>::new();
+    for start in 0..=items.len() - block_len {
         positions
-            .entry(lines[start..start + block_len].to_vec())
+            .entry(items[start..start + block_len].to_vec())
             .or_default()
             .push(start);
     }
@@ -517,10 +787,7 @@ fn longest_increasing_anchor_blocks(blocks: &[AnchorBlock]) -> Vec<AnchorBlock> 
     result
 }
 
-fn filter_low_information_pairs(
-    pairs: &[(usize, usize)],
-    left: &[String],
-) -> Vec<(usize, usize)> {
+fn filter_low_information_pairs(pairs: &[(usize, usize)], left: &[String]) -> Vec<(usize, usize)> {
     if pairs.is_empty() {
         return Vec::new();
     }
@@ -538,7 +805,10 @@ fn filter_low_information_pairs(
         }
 
         let run = &pairs[run_start..run_end];
-        let keep_run = run.len() > 1 || run.iter().any(|(left_idx, _)| is_informative_line(&left[*left_idx]));
+        let keep_run = run.len() > 1
+            || run
+                .iter()
+                .any(|(left_idx, _)| is_informative_line(&left[*left_idx]));
         if keep_run {
             filtered.extend_from_slice(run);
         }
@@ -622,8 +892,14 @@ fn recover_low_information_runs(
     }
 
     let mut recovered = pairs;
-    let mut occupied_left = recovered.iter().map(|(left_idx, _)| *left_idx).collect::<BTreeSet<_>>();
-    let mut occupied_right = recovered.iter().map(|(_, right_idx)| *right_idx).collect::<BTreeSet<_>>();
+    let mut occupied_left = recovered
+        .iter()
+        .map(|(left_idx, _)| *left_idx)
+        .collect::<BTreeSet<_>>();
+    let mut occupied_right = recovered
+        .iter()
+        .map(|(_, right_idx)| *right_idx)
+        .collect::<BTreeSet<_>>();
     let mut left_idx = 0usize;
 
     while left_idx < left.len() {
@@ -637,9 +913,7 @@ fn recover_low_information_runs(
             left_idx += 1;
         }
         let run_end = left_idx;
-        if run_end - run_start < 2
-            || (run_start..run_end).any(|idx| occupied_left.contains(&idx))
-        {
+        if run_end - run_start < 2 || (run_start..run_end).any(|idx| occupied_left.contains(&idx)) {
             continue;
         }
 
@@ -668,7 +942,8 @@ fn is_informative_line(line: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    if trimmed.starts_with('<') && trimmed.ends_with('>') && !trimmed.contains(char::is_whitespace) {
+    if trimmed.starts_with('<') && trimmed.ends_with('>') && !trimmed.contains(char::is_whitespace)
+    {
         return false;
     }
 
@@ -1149,9 +1424,9 @@ export function FileBreakdownSection() {
 "#;
 
         let expected = [
-            1usize, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 46, 92, 108, 109, 110, 111, 112, 113, 114,
-            115, 116, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
-            151, 152, 153, 162, 163, 179, 180, 214, 215, 216, 217, 218,
+            1usize, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 46, 92, 108, 109, 110, 111, 112, 113, 114, 115,
+            116, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151,
+            152, 153, 162, 163, 179, 180, 214, 215, 216, 217, 218,
         ]
         .into_iter()
         .collect::<BTreeSet<_>>();
