@@ -428,7 +428,7 @@ mod tests {
             ],
         );
 
-        let patches = parse_session_files(&[session_file.clone()], &repo_root).unwrap();
+        let patches = parse_session_files(std::slice::from_ref(&session_file), &repo_root).unwrap();
 
         assert_eq!(
             patches,
@@ -466,7 +466,7 @@ mod tests {
             ],
         );
 
-        let patches = parse_session_files(&[session_file.clone()], &repo_root).unwrap();
+        let patches = parse_session_files(std::slice::from_ref(&session_file), &repo_root).unwrap();
 
         assert_eq!(
             patches,
@@ -580,7 +580,7 @@ mod tests {
             ],
         );
 
-        let patches = parse_session_files(&[session_file.clone()], &repo_root).unwrap();
+        let patches = parse_session_files(std::slice::from_ref(&session_file), &repo_root).unwrap();
 
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0].file, PathBuf::from("Cargo.toml"));
@@ -689,7 +689,8 @@ mod tests {
         let session_file = tmp.path().join("session.jsonl");
         fs::write(&session_file, "{}\n{not-json").unwrap();
 
-        let error = parse_session_files(&[session_file.clone()], &repo_root).unwrap_err();
+        let error =
+            parse_session_files(std::slice::from_ref(&session_file), &repo_root).unwrap_err();
         let message = error.to_string();
 
         assert!(message.contains(&session_file.display().to_string()));
@@ -723,7 +724,8 @@ mod tests {
             })],
         );
 
-        let error = parse_session_files(&[session_file.clone()], tmp.path()).unwrap_err();
+        let error =
+            parse_session_files(std::slice::from_ref(&session_file), tmp.path()).unwrap_err();
         let message = error.to_string();
 
         assert!(message.contains(&session_file.display().to_string()));
