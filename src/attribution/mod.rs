@@ -456,9 +456,11 @@ fn recover_shape_pairs_in_gap(
 
     let anchors = select_shape_anchor_blocks(left, right);
     if anchors.is_empty() {
-        return allow_raw_fallback
-            .then(|| lcs_pairs(left, right))
-            .unwrap_or_default();
+        return if allow_raw_fallback {
+            lcs_pairs(left, right)
+        } else {
+            Vec::new()
+        };
     }
 
     let mut recovered = Vec::new();

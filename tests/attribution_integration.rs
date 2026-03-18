@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use assert_cmd::Command as AssertCommand;
 use cc_ratio::{attribution, diff, discovery, session};
@@ -163,7 +163,7 @@ fn file_report<'a>(
     report
         .files
         .iter()
-        .find(|entry| entry.file == PathBuf::from(file))
+        .find(|entry| entry.file == Path::new(file))
         .unwrap()
 }
 
