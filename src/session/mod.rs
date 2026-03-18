@@ -56,7 +56,7 @@ pub fn parse_session_files(
     session_files: &[PathBuf],
     repo_root: &Path,
 ) -> Result<Vec<ClaudePatch>> {
-    let normalized_repo_root = normalize_path(repo_root);
+    let normalized_repo_root = normalize_for_prefix(repo_root);
     let mut patches = Vec::new();
 
     for session_file in session_files {
@@ -217,7 +217,7 @@ fn build_patch(
 ) -> Result<Option<OrderedPatch>> {
     let file_path = PathBuf::from(&pending.file_path);
     let absolute_path = if file_path.is_absolute() {
-        normalize_path(&file_path)
+        normalize_for_prefix(&file_path)
     } else {
         let cwd = pending.cwd.as_ref().ok_or_else(|| {
             anyhow!(line_error(
@@ -225,7 +225,7 @@ fn build_patch(
                 "missing 'cwd' needed to resolve relative file_path",
             ))
         })?;
-        normalize_path(&cwd.join(file_path))
+        normalize_for_prefix(&cwd.join(file_path))
     };
 
     let Ok(relative_path) = absolute_path.strip_prefix(repo_root) else {
@@ -351,6 +351,21 @@ fn normalize_path(path: &Path) -> PathBuf {
     }
 
     normalized
+}
+
+fn normalize_for_prefix(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return normalize_path(&canonical);
+    }
+
+    if let Some(parent) = path.parent()
+        && let Ok(canonical_parent) = std::fs::canonicalize(parent)
+        && let Some(file_name) = path.file_name()
+    {
+        return normalize_path(&canonical_parent.join(file_name));
+    }
+
+    normalize_path(path)
 }
 
 #[cfg(test)]

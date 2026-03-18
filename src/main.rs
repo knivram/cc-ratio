@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
+use git2::Repository;
 
-use cc_ratio::{discovery, session};
+use cc_ratio::{attribution, diff, discovery, report, session};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -24,28 +25,12 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     let ctx = discovery::discover(&args.base, args.session_dir.as_deref())?;
-
-    println!("Repository root:  {}", ctx.repo_root.display());
-    println!("Project dir name: {}", ctx.project_dir_name);
-    println!("Session dir:      {}", ctx.session_dir.display());
-    println!("Session files:    {}", ctx.session_files.len());
-    println!("Merge-base:       {}", ctx.merge_base);
-    println!("Base branch:      {}", ctx.base_branch);
-
+    let repo = Repository::discover(&ctx.repo_root)?;
     let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
-    println!();
-    println!("Claude patches: {}", patches.len());
+    let hunks = diff::extract_authored_hunks(&patches);
+    let attributions = attribution::attribute_head(&repo, &hunks)?;
+    let classification = attribution::classify_branch_diff(&repo, ctx.merge_base, &attributions)?;
 
-    if !patches.is_empty() {
-        println!();
-        for patch in patches {
-            let kind = match patch.kind {
-                session::PatchKind::Edit { .. } => "EDIT",
-                session::PatchKind::Write { .. } => "WRITE",
-            };
-            println!("{}  {:<5}  {}", patch.timestamp, kind, patch.file.display());
-        }
-    }
-
+    println!("{}", report::render_text(&classification));
     Ok(())
 }
