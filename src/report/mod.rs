@@ -14,75 +14,70 @@ pub fn render_text(report: &ClassificationReport, branch: &str, base: &str) -> S
     let human_pct = pct(human, total);
     let claude_pct = pct(claude, total);
 
-    let divider = "──────────────────────────────────────────────────";
+    let bar_width = 30;
 
     let mut out = Vec::new();
 
     // Header
-    out.push(format!("scanning {} against {}...", branch, base));
-    out.push(format!(
-        "{} files changed · {} lines in diff",
-        files, total
-    ));
-    out.push(String::new());
-
-    // Section title
-    let title = "AUTHORSHIP BREAKDOWN";
+    let header = format!("cc-ratio · {} ↔ {}", branch, base);
+    let stats = format!("{} files · {} lines in diff", files, total);
     if tty {
-        out.push(format!("{}", title.bold().white()));
-        out.push(format!("{}", divider.dimmed()));
+        out.push(format!("{}", header.bold()));
+        out.push(format!("{}", stats.dimmed()));
     } else {
-        out.push(title.to_owned());
-        out.push(divider.to_owned());
+        out.push(header);
+        out.push(stats);
     }
     out.push(String::new());
 
-    // Human row
-    let human_label = format!("Human authored     {:>4} lines   {:>3}%", human, human_pct as u64);
-    if tty {
-        out.push(format!("{}", human_label.cyan()));
-    } else {
-        out.push(human_label);
-    }
-    let human_bar = progress_bar(human_pct / 100.0, 50);
-    out.push(human_bar);
-    out.push(String::new());
-
-    // Claude row
-    let claude_label = format!(
-        "Claude generated   {:>4} lines   {:>3}%",
-        claude, claude_pct as u64
+    // Human bar row
+    let human_bar = progress_bar(human_pct / 100.0, bar_width);
+    let human_line = format!(
+        "  Human   {}  {:>3}%  {:>4} lines",
+        human_bar, human_pct as u64, human
     );
     if tty {
-        out.push(format!("{}", claude_label.yellow()));
+        out.push(format!(
+            "  {}   {}  {}  {}",
+            "Human".cyan(),
+            human_bar.cyan(),
+            format!("{:>3}%", human_pct as u64).cyan(),
+            format!("{:>4} lines", human).dimmed()
+        ));
     } else {
-        out.push(claude_label);
+        out.push(human_line);
     }
-    let claude_bar = progress_bar(claude_pct / 100.0, 50);
-    out.push(claude_bar);
-    out.push(String::new());
 
-    // Footer divider + totals
+    // Claude bar row
+    let claude_bar = progress_bar(claude_pct / 100.0, bar_width);
+    let claude_line = format!(
+        "  Claude  {}  {:>3}%  {:>4} lines",
+        claude_bar, claude_pct as u64, claude
+    );
     if tty {
-        out.push(format!("{}", divider.dimmed()));
+        out.push(format!(
+            "  {}  {}  {}  {}",
+            "Claude".yellow(),
+            claude_bar.yellow(),
+            format!("{:>3}%", claude_pct as u64).yellow(),
+            format!("{:>4} lines", claude).dimmed()
+        ));
     } else {
-        out.push(divider.to_owned());
+        out.push(claude_line);
     }
-    out.push(format!("total              {:>4} lines   {} files", total, files));
     out.push(String::new());
 
     // Verdict
     let v = verdict(claude_pct);
-    let verdict_line = format!("verdict: {}", v);
     if tty {
-        let colored = match verdict_color(claude_pct) {
-            VerdictColor::Cyan => format!("verdict: {}", v.cyan()),
-            VerdictColor::Green => format!("verdict: {}", v.green()),
-            VerdictColor::Yellow => format!("verdict: {}", v.yellow()),
+        let colored_v = match verdict_color(claude_pct) {
+            VerdictColor::Cyan => format!("{}", v.cyan()),
+            VerdictColor::Green => format!("{}", v.green()),
+            VerdictColor::Yellow => format!("{}", v.yellow()),
         };
-        out.push(colored);
+        out.push(format!("{} {}", "→".dimmed(), colored_v));
     } else {
-        out.push(verdict_line);
+        out.push(format!("→ {}", v));
     }
 
     out.join("\n")
@@ -103,11 +98,7 @@ fn pct(n: usize, total: usize) -> f64 {
 fn progress_bar(filled: f64, width: usize) -> String {
     let filled_count = (filled * width as f64).round() as usize;
     let empty_count = width.saturating_sub(filled_count);
-    format!(
-        "{}{}",
-        "█".repeat(filled_count),
-        "░".repeat(empty_count)
-    )
+    format!("{}{}", "█".repeat(filled_count), "░".repeat(empty_count))
 }
 
 fn verdict(claude_pct: f64) -> &'static str {
@@ -169,9 +160,8 @@ mod tests {
         assert!(rendered.contains("feat/test"));
         assert!(rendered.contains("main"));
         assert!(rendered.contains("5 lines"));
-        assert!(rendered.contains("Human authored"));
-        assert!(rendered.contains("Claude generated"));
-        assert!(rendered.contains("verdict:"));
+        assert!(rendered.contains("Human"));
+        assert!(rendered.contains("Claude"));
     }
 
     #[test]
