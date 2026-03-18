@@ -37,6 +37,11 @@ fn main() -> Result<()> {
         .and_then(|h| h.shorthand().map(str::to_owned))
         .unwrap_or_else(|| "HEAD".to_owned());
 
+    if branch == args.base {
+        println!("You are on {branch} — nothing to diff. Switch to a feature branch first.");
+        return Ok(());
+    }
+
     let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
     let hunks = diff::extract_authored_hunks(&patches);
     let attributions = attribution::attribute_head(&repo, &hunks)?;
