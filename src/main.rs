@@ -19,6 +19,10 @@ struct Args {
     /// Override session directory path
     #[arg(long)]
     session_dir: Option<PathBuf>,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
 }
 
 fn main() -> Result<()> {
@@ -26,11 +30,23 @@ fn main() -> Result<()> {
 
     let ctx = discovery::discover(&args.base, args.session_dir.as_deref())?;
     let repo = Repository::discover(&ctx.repo_root)?;
+
+    let branch = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| "HEAD".to_owned());
+
     let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
     let hunks = diff::extract_authored_hunks(&patches);
     let attributions = attribution::attribute_head(&repo, &hunks)?;
     let classification = attribution::classify_branch_diff(&repo, ctx.merge_base, &attributions)?;
 
-    println!("{}", report::render_text(&classification));
+    if args.json {
+        println!("{}", report::render_json(&classification));
+    } else {
+        println!("{}", report::render_text(&classification, &branch, &ctx.base_branch));
+    }
+
     Ok(())
 }

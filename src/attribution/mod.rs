@@ -16,7 +16,7 @@ pub struct HeadFileAttribution {
     pub claude_head_lines: BTreeSet<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ClassifiedFile {
     pub file: PathBuf,
     pub claude_lines: usize,
@@ -24,7 +24,7 @@ pub struct ClassifiedFile {
     pub total_changed_lines: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ClassificationReport {
     pub files: Vec<ClassifiedFile>,
     pub total_claude_lines: usize,
