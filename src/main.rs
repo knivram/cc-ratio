@@ -72,7 +72,7 @@ fn main() -> Result<()> {
 
 fn has_uncommitted_changes(repo: &Repository) -> bool {
     let mut opts = StatusOptions::new();
-    opts.include_untracked(false);
+    opts.include_untracked(true);
     repo.statuses(Some(&mut opts))
         .map(|s| !s.is_empty())
         .unwrap_or(false)
