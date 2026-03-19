@@ -50,7 +50,10 @@ fn main() -> Result<()> {
     if args.json {
         println!("{}", report::render_json(&classification));
     } else {
-        println!("{}", report::render_text(&classification, &branch, &ctx.base_branch));
+        println!(
+            "{}",
+            report::render_text(&classification, &branch, &ctx.base_branch)
+        );
     }
 
     if !args.json && has_uncommitted_changes(&repo) {
