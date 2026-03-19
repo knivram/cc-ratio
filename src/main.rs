@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use git2::Repository;
+use git2::{Repository, StatusOptions};
 
 use cc_ratio::{attribution, diff, discovery, report, session};
 
@@ -19,6 +19,10 @@ struct Args {
     /// Override session directory path
     #[arg(long)]
     session_dir: Option<PathBuf>,
+
+    /// Output as JSON
+    #[arg(long)]
+    json: bool,
 }
 
 fn main() -> Result<()> {
@@ -26,11 +30,50 @@ fn main() -> Result<()> {
 
     let ctx = discovery::discover(&args.base, args.session_dir.as_deref())?;
     let repo = Repository::discover(&ctx.repo_root)?;
+
+    let branch = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| "HEAD".to_owned());
+
+    if branch == args.base {
+        println!("You are on {branch} — nothing to diff. Switch to a feature branch first.");
+        return Ok(());
+    }
+
     let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
     let hunks = diff::extract_authored_hunks(&patches);
     let attributions = attribution::attribute_head(&repo, &hunks)?;
     let classification = attribution::classify_branch_diff(&repo, ctx.merge_base, &attributions)?;
 
-    println!("{}", report::render_text(&classification));
+    if args.json {
+        println!("{}", report::render_json(&classification));
+    } else {
+        println!(
+            "{}",
+            report::render_text(&classification, &branch, &ctx.base_branch)
+        );
+    }
+
+    if !args.json && has_uncommitted_changes(&repo) {
+        let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let hint = "hint: uncommitted changes are not included — commit them and re-run to get the full picture";
+        if tty {
+            use owo_colors::OwoColorize;
+            eprintln!("\n{}", hint.dimmed());
+        } else {
+            eprintln!("\n{}", hint);
+        }
+    }
+
     Ok(())
+}
+
+fn has_uncommitted_changes(repo: &Repository) -> bool {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true);
+    repo.statuses(Some(&mut opts))
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
 }

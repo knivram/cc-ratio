@@ -343,8 +343,8 @@ fn cli_prints_summary_for_mixed_authorship() {
         .arg(session_tmp.path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("src/lib.rs"))
-        .stdout(predicate::str::contains("1 claude"))
-        .stdout(predicate::str::contains("1 human"))
-        .stdout(predicate::str::contains("Total: 2 lines changed"));
+        .stdout(predicate::str::contains("2 lines in diff"))
+        .stdout(predicate::str::contains("Human"))
+        .stdout(predicate::str::contains("Claude"))
+        .stdout(predicate::str::contains("1 lines"));
 }
