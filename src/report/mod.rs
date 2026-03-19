@@ -103,15 +103,15 @@ fn progress_bar(filled: f64, width: usize) -> String {
 
 fn verdict(claude_pct: f64) -> &'static str {
     if claude_pct > 80.0 {
-        "AI-generated branch"
+        "AI-generated changeset"
     } else if claude_pct > 60.0 {
-        "claude-led branch with human refinement"
+        "claude-led changeset with human refinement"
     } else if claude_pct >= 40.0 {
-        "collaborative branch"
+        "collaborative changeset"
     } else if claude_pct >= 20.0 {
-        "human-led branch with targeted Claude assistance"
+        "human-led changeset with targeted Claude assistance"
     } else {
-        "human-authored branch"
+        "human-authored changeset"
     }
 }
 
@@ -180,7 +180,7 @@ mod tests {
     fn render_text_all_claude() {
         let report = make_report(0, 100);
         let rendered = render_text(&report, "feat/ai", "main");
-        assert!(rendered.contains("AI-generated"));
+        assert!(rendered.contains("AI-generated changeset"));
     }
 
     #[test]

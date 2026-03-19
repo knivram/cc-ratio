@@ -12,9 +12,13 @@ use cc_ratio::{attribution, diff, discovery, report, session};
     about = "Determine Claude Code vs. human authorship ratio"
 )]
 struct Args {
-    /// Base branch to diff against
-    #[arg(long, default_value = "main")]
-    base: String,
+    /// Base branch to diff against (defaults to main unless --since is used)
+    #[arg(long, conflicts_with = "since")]
+    base: Option<String>,
+
+    /// Analyze changes from <rev>..HEAD using any git revision expression
+    #[arg(long, conflicts_with = "base")]
+    since: Option<String>,
 
     /// Override session directory path
     #[arg(long)]
@@ -27,8 +31,14 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let explicit_since = args.since.as_deref();
+    let baseline_spec = if let Some(revision) = explicit_since {
+        discovery::BaselineSpec::SinceRev(revision)
+    } else {
+        discovery::BaselineSpec::MergeBase(args.base.as_deref().unwrap_or("main"))
+    };
 
-    let ctx = discovery::discover(&args.base, args.session_dir.as_deref())?;
+    let ctx = discovery::discover(baseline_spec, args.session_dir.as_deref())?;
     let repo = Repository::discover(&ctx.repo_root)?;
 
     let branch = repo
@@ -36,23 +46,27 @@ fn main() -> Result<()> {
         .ok()
         .and_then(|h| h.shorthand().map(str::to_owned))
         .unwrap_or_else(|| "HEAD".to_owned());
+    let head_oid = repo.head()?.peel_to_commit().map(|commit| commit.id())?;
 
-    if branch == args.base {
-        println!("You are on {branch} — nothing to diff. Switch to a feature branch first.");
+    if head_oid == ctx.baseline {
+        println!(
+            "{}",
+            no_changes_message(explicit_since, &ctx.baseline_label)
+        );
         return Ok(());
     }
 
     let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
     let hunks = diff::extract_authored_hunks(&patches);
     let attributions = attribution::attribute_head(&repo, &hunks)?;
-    let classification = attribution::classify_branch_diff(&repo, ctx.merge_base, &attributions)?;
+    let classification = attribution::classify_branch_diff(&repo, ctx.baseline, &attributions)?;
 
     if args.json {
         println!("{}", report::render_json(&classification));
     } else {
         println!(
             "{}",
-            report::render_text(&classification, &branch, &ctx.base_branch)
+            report::render_text(&classification, &branch, &ctx.baseline_label)
         );
     }
 
@@ -76,4 +90,13 @@ fn has_uncommitted_changes(repo: &Repository) -> bool {
     repo.statuses(Some(&mut opts))
         .map(|s| !s.is_empty())
         .unwrap_or(false)
+}
+
+fn no_changes_message(since: Option<&str>, baseline_label: &str) -> String {
+    match since {
+        Some(_) => format!("No changes to analyze between HEAD and {baseline_label}."),
+        None => format!(
+            "No changes to analyze relative to {baseline_label}. Switch to a feature branch or use --since <rev>."
+        ),
+    }
 }
