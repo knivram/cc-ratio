@@ -156,6 +156,20 @@ fn run_pipeline(repo_root: &Path, session_dir: &Path) -> attribution::Classifica
     attribution::classify_branch_diff(&repo, merge_base, &head_attribution).unwrap()
 }
 
+fn run_pipeline_since(
+    repo_root: &Path,
+    session_dir: &Path,
+    since_rev: &str,
+) -> attribution::ClassificationReport {
+    let repo = Repository::discover(repo_root).unwrap();
+    let session_files = discovery::session::find_session_files(session_dir).unwrap();
+    let patches = session::parse_session_files(&session_files, repo_root).unwrap();
+    let hunks = diff::extract_authored_hunks(&patches);
+    let head_attribution = attribution::attribute_head(&repo, &hunks).unwrap();
+    let baseline = discovery::repo::resolve_revision(&repo, since_rev).unwrap();
+    attribution::classify_branch_diff(&repo, baseline, &head_attribution).unwrap()
+}
+
 fn file_report<'a>(
     report: &'a attribution::ClassificationReport,
     file: &str,
@@ -236,6 +250,50 @@ fn human_edit_after_claude_edit_counts_only_surviving_lines() {
     );
 
     let report = run_pipeline(repo_tmp.path(), session_tmp.path());
+    let file = file_report(&report, "src/lib.rs");
+
+    assert_eq!(file.claude_lines, 1);
+    assert_eq!(file.human_lines, 1);
+    assert_eq!(file.total_changed_lines, 2);
+}
+
+#[test]
+fn direct_commits_on_main_can_be_classified_with_since() {
+    let repo_tmp = TempDir::new().unwrap();
+    let repo = init_repo_with_files(
+        repo_tmp.path(),
+        &[
+            ("src/lib.rs", "start\nold\nend\n"),
+            ("README.md", "# test\n"),
+        ],
+    );
+
+    write_files(
+        repo_tmp.path(),
+        &[("src/lib.rs", "start\nclaude\nhuman\nend\n")],
+    );
+    commit_paths(&repo, &["src/lib.rs"], "main work");
+
+    let session_tmp = TempDir::new().unwrap();
+    let target_file = repo_tmp.path().join("src/lib.rs");
+    write_session_file(
+        &session_tmp.path().join("session.jsonl"),
+        &[
+            assistant_tool_use(
+                "2026-03-17T12:00:00Z",
+                repo_tmp.path(),
+                edit_tool_use(
+                    "toolu_edit",
+                    &target_file,
+                    "start\nold\nend\n",
+                    "start\nclaude\nend\n",
+                ),
+            ),
+            user_tool_result("toolu_edit"),
+        ],
+    );
+
+    let report = run_pipeline_since(repo_tmp.path(), session_tmp.path(), "HEAD~1");
     let file = file_report(&report, "src/lib.rs");
 
     assert_eq!(file.claude_lines, 1);

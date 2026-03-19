@@ -35,6 +35,17 @@ pub fn merge_base(repo: &Repository, base_branch: &str) -> Result<Oid> {
     Ok(mb)
 }
 
+/// Resolve an arbitrary git revision expression to a commit OID.
+pub fn resolve_revision(repo: &Repository, revision: &str) -> Result<Oid> {
+    let object = repo
+        .revparse_single(revision)
+        .with_context(|| format!("could not resolve revision '{revision}'"))?;
+    let commit = object
+        .peel_to_commit()
+        .with_context(|| format!("revision '{revision}' does not point to a commit"))?;
+    Ok(commit.id())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +118,26 @@ mod tests {
         let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
         let mb = merge_base(&repo, "main").unwrap();
         assert_eq!(mb, head_oid);
+    }
+
+    #[test]
+    fn resolve_revision_head() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo_with_commit(tmp.path());
+        let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        let resolved = resolve_revision(&repo, "HEAD").unwrap();
+
+        assert_eq!(resolved, head_oid);
+    }
+
+    #[test]
+    fn resolve_revision_invalid() {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo_with_commit(tmp.path());
+
+        let result = resolve_revision(&repo, "does-not-exist");
+
+        assert!(result.is_err());
     }
 }
