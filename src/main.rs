@@ -31,6 +31,7 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let explicit_since = args.since.as_deref();
     let baseline_spec = if let Some(revision) = args.since.as_deref() {
         discovery::BaselineSpec::SinceRev(revision)
     } else {
@@ -49,8 +50,8 @@ fn main() -> Result<()> {
 
     if head_oid == ctx.baseline {
         println!(
-            "No changes to analyze between HEAD and {}.",
-            ctx.baseline_label
+            "{}",
+            no_changes_message(explicit_since, &ctx.baseline_label)
         );
         return Ok(());
     }
@@ -89,4 +90,13 @@ fn has_uncommitted_changes(repo: &Repository) -> bool {
     repo.statuses(Some(&mut opts))
         .map(|s| !s.is_empty())
         .unwrap_or(false)
+}
+
+fn no_changes_message(since: Option<&str>, baseline_label: &str) -> String {
+    match since {
+        Some(_) => format!("No changes to analyze between HEAD and {baseline_label}."),
+        None => format!(
+            "No changes to analyze relative to {baseline_label}. Switch to a feature branch or use --since <rev>."
+        ),
+    }
 }

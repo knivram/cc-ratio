@@ -154,3 +154,39 @@ fn test_cli_rejects_base_and_since_together() {
         .failure()
         .stderr(predicate::str::contains("cannot be used with"));
 }
+
+#[test]
+fn test_cli_base_mode_no_changes_message() {
+    let repo_tmp = TempDir::new().unwrap();
+    let _repo = init_repo_with_commit(repo_tmp.path());
+    let session_tmp = TempDir::new().unwrap();
+
+    AssertCommand::cargo_bin("cc-ratio")
+        .unwrap()
+        .current_dir(repo_tmp.path())
+        .args(["--base", "main", "--session-dir"])
+        .arg(session_tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "No changes to analyze relative to main. Switch to a feature branch or use --since <rev>.",
+        ));
+}
+
+#[test]
+fn test_cli_since_mode_no_changes_message() {
+    let repo_tmp = TempDir::new().unwrap();
+    let _repo = init_repo_with_commit(repo_tmp.path());
+    let session_tmp = TempDir::new().unwrap();
+
+    AssertCommand::cargo_bin("cc-ratio")
+        .unwrap()
+        .current_dir(repo_tmp.path())
+        .args(["--since", "HEAD", "--session-dir"])
+        .arg(session_tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "No changes to analyze between HEAD and HEAD.",
+        ));
+}
