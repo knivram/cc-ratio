@@ -32,7 +32,7 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     let explicit_since = args.since.as_deref();
-    let baseline_spec = if let Some(revision) = args.since.as_deref() {
+    let baseline_spec = if let Some(revision) = explicit_since {
         discovery::BaselineSpec::SinceRev(revision)
     } else {
         discovery::BaselineSpec::MergeBase(args.base.as_deref().unwrap_or("main"))
