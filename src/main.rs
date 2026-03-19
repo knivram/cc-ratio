@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use git2::Repository;
+use git2::{Repository, StatusOptions};
 
 use cc_ratio::{attribution, diff, discovery, report, session};
 
@@ -53,5 +53,24 @@ fn main() -> Result<()> {
         println!("{}", report::render_text(&classification, &branch, &ctx.base_branch));
     }
 
+    if !args.json && has_uncommitted_changes(&repo) {
+        let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let hint = "hint: uncommitted changes are not included — commit them and re-run to get the full picture";
+        if tty {
+            use owo_colors::OwoColorize;
+            eprintln!("\n{}", hint.dimmed());
+        } else {
+            eprintln!("\n{}", hint);
+        }
+    }
+
     Ok(())
+}
+
+fn has_uncommitted_changes(repo: &Repository) -> bool {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(false);
+    repo.statuses(Some(&mut opts))
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
 }
