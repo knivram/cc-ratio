@@ -2,12 +2,12 @@ use std::path::Path;
 
 /// Convert an absolute path to Claude Code's project directory name format.
 ///
-/// Strips trailing `/` then replaces all `/` with `-`.
+/// Strips trailing `/` then replaces `/` and `.` with `-`.
 /// e.g. `/Users/marvin/project` → `-Users-marvin-project`
 pub fn sanitize_path(path: &Path) -> String {
     let s = path.to_string_lossy();
     let trimmed = s.trim_end_matches('/');
-    trimmed.replace('/', "-")
+    trimmed.replace(['/', '.'], "-")
 }
 
 #[cfg(test)]
@@ -57,5 +57,13 @@ mod tests {
     #[test]
     fn single_component() {
         assert_eq!(sanitize_path(Path::new("/project")), "-project");
+    }
+
+    #[test]
+    fn path_with_dots() {
+        assert_eq!(
+            sanitize_path(Path::new("/Users/marvin/my.project")),
+            "-Users-marvin-my-project"
+        );
     }
 }
