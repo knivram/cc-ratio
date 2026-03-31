@@ -297,7 +297,11 @@ fn anchor_candidate_range(head_lines: &[String], hunk: &AuthoredHunk) -> Option<
         return narrowest_anchor_window(&leading_matches, &trailing_matches).or_else(|| {
             let start = *leading_matches.last()?;
             let end = *trailing_matches.first()?;
-            Some(CandidateRange { start, end })
+            if start < end {
+                Some(CandidateRange { start, end })
+            } else {
+                None
+            }
         });
     }
 
@@ -1497,6 +1501,22 @@ export function FileBreakdownSection() {
             attributions[0].claude_head_lines,
             [2usize].into_iter().collect::<BTreeSet<_>>()
         );
+    }
+
+    #[test]
+    fn inverted_anchor_range_does_not_panic() {
+        // Leading context matches AFTER trailing context in head, producing
+        // start > end which used to panic on slice indexing.
+        // Authored lines "x","y" appear twice so exact_unique_authored_range
+        // returns None, forcing the code into anchor_candidate_range.
+        let head = vec!["trail", "x", "y", "other", "x", "y", "lead"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let hunk = edit_hunk(&["x", "y"], &["lead"], &["trail"], 0);
+
+        // Should not panic — just returns best-effort match.
+        let _ = match_edit_hunk(&head, &hunk);
     }
 
     #[test]
