@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::Parser;
 use git2::{Repository, StatusOptions};
 
-use cc_ratio::{attribution, diff, discovery, report, session};
+use cc_ratio::{attribution, diff, discovery, ignore_paths::IgnoreMatcher, report, session};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -27,6 +27,11 @@ struct Args {
     /// Output as JSON
     #[arg(long)]
     json: bool,
+
+    /// Exclude files matching <pattern> from analysis (gitignore syntax, repeatable).
+    /// Combines with patterns from .cc-ratioignore in the repo root.
+    #[arg(long = "ignore", value_name = "PATTERN")]
+    ignore: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -40,6 +45,7 @@ fn main() -> Result<()> {
 
     let ctx = discovery::discover(baseline_spec, args.session_dir.as_deref())?;
     let repo = Repository::discover(&ctx.repo_root)?;
+    let ignore = IgnoreMatcher::build(&ctx.repo_root, &args.ignore)?;
 
     let branch = repo
         .head()
@@ -58,8 +64,9 @@ fn main() -> Result<()> {
 
     let patches = session::parse_session_files(&ctx.session_files, &ctx.repo_root)?;
     let hunks = diff::extract_authored_hunks(&patches);
-    let attributions = attribution::attribute_head(&repo, &hunks)?;
-    let classification = attribution::classify_branch_diff(&repo, ctx.baseline, &attributions)?;
+    let attributions = attribution::attribute_head(&repo, &hunks, &ignore)?;
+    let classification =
+        attribution::classify_branch_diff(&repo, ctx.baseline, &attributions, &ignore)?;
 
     if args.json {
         println!("{}", report::render_json(&classification));

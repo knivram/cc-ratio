@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use assert_cmd::Command as AssertCommand;
-use cc_ratio::{attribution, diff, discovery, session};
+use cc_ratio::{attribution, diff, discovery, ignore_paths::IgnoreMatcher, session};
 use git2::{Oid, Repository, Signature};
 use predicates::prelude::*;
 use serde_json::json;
@@ -147,13 +147,22 @@ fn write_tool_use(id: &str, file_path: &Path, content: &str) -> serde_json::Valu
 }
 
 fn run_pipeline(repo_root: &Path, session_dir: &Path) -> attribution::ClassificationReport {
+    run_pipeline_with_ignore(repo_root, session_dir, &[])
+}
+
+fn run_pipeline_with_ignore(
+    repo_root: &Path,
+    session_dir: &Path,
+    cli_patterns: &[String],
+) -> attribution::ClassificationReport {
     let repo = Repository::discover(repo_root).unwrap();
     let session_files = discovery::session::find_session_files(session_dir).unwrap();
     let patches = session::parse_session_files(&session_files, repo_root).unwrap();
     let hunks = diff::extract_authored_hunks(&patches);
-    let head_attribution = attribution::attribute_head(&repo, &hunks).unwrap();
+    let ignore = IgnoreMatcher::build(repo_root, cli_patterns).unwrap();
+    let head_attribution = attribution::attribute_head(&repo, &hunks, &ignore).unwrap();
     let merge_base = discovery::repo::merge_base(&repo, "main").unwrap();
-    attribution::classify_branch_diff(&repo, merge_base, &head_attribution).unwrap()
+    attribution::classify_branch_diff(&repo, merge_base, &head_attribution, &ignore).unwrap()
 }
 
 fn run_pipeline_since(
@@ -165,9 +174,10 @@ fn run_pipeline_since(
     let session_files = discovery::session::find_session_files(session_dir).unwrap();
     let patches = session::parse_session_files(&session_files, repo_root).unwrap();
     let hunks = diff::extract_authored_hunks(&patches);
-    let head_attribution = attribution::attribute_head(&repo, &hunks).unwrap();
+    let ignore = IgnoreMatcher::build(repo_root, &[]).unwrap();
+    let head_attribution = attribution::attribute_head(&repo, &hunks, &ignore).unwrap();
     let baseline = discovery::repo::resolve_revision(&repo, since_rev).unwrap();
-    attribution::classify_branch_diff(&repo, baseline, &head_attribution).unwrap()
+    attribution::classify_branch_diff(&repo, baseline, &head_attribution, &ignore).unwrap()
 }
 
 fn file_report<'a>(
@@ -405,4 +415,153 @@ fn cli_prints_summary_for_mixed_authorship() {
         .stdout(predicate::str::contains("Human"))
         .stdout(predicate::str::contains("Claude"))
         .stdout(predicate::str::contains("1 lines"));
+}
+
+fn setup_repo_with_generated_and_source(
+    repo_tmp: &TempDir,
+    session_tmp: &TempDir,
+) -> (Repository, std::path::PathBuf, std::path::PathBuf) {
+    let repo = init_repo_with_files(repo_tmp.path(), &[("README.md", "# test\n")]);
+    create_feature_branch(&repo);
+
+    write_files(
+        repo_tmp.path(),
+        &[
+            ("src/generated.rs", "gen1\ngen2\n"),
+            ("src/hand.rs", "keep1\nkeep2\n"),
+        ],
+    );
+    commit_paths(&repo, &["src/generated.rs", "src/hand.rs"], "feature work");
+
+    let generated_path = repo_tmp.path().join("src/generated.rs");
+    let hand_path = repo_tmp.path().join("src/hand.rs");
+    write_session_file(
+        &session_tmp.path().join("session.jsonl"),
+        &[
+            assistant_tool_use(
+                "2026-03-17T12:00:00Z",
+                repo_tmp.path(),
+                write_tool_use("toolu_gen", &generated_path, "gen1\ngen2\n"),
+            ),
+            user_tool_result("toolu_gen"),
+            assistant_tool_use(
+                "2026-03-17T12:01:00Z",
+                repo_tmp.path(),
+                write_tool_use("toolu_hand", &hand_path, "keep1\nkeep2\n"),
+            ),
+            user_tool_result("toolu_hand"),
+        ],
+    );
+
+    (repo, generated_path, hand_path)
+}
+
+#[test]
+fn cc_ratioignore_file_excludes_matching_files() {
+    let repo_tmp = TempDir::new().unwrap();
+    let session_tmp = TempDir::new().unwrap();
+    let (_repo, _, _) = setup_repo_with_generated_and_source(&repo_tmp, &session_tmp);
+
+    fs::write(
+        repo_tmp.path().join(".cc-ratioignore"),
+        "src/generated.rs\n",
+    )
+    .unwrap();
+
+    let report = run_pipeline(repo_tmp.path(), session_tmp.path());
+
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|entry| entry.file != Path::new("src/generated.rs")),
+        "generated file should be excluded, got {:?}",
+        report.files
+    );
+    let hand = file_report(&report, "src/hand.rs");
+    assert_eq!(hand.claude_lines, 2);
+    assert_eq!(report.total_claude_lines, 2);
+    assert_eq!(report.total_changed_lines, 2);
+}
+
+#[test]
+fn cli_ignore_flag_excludes_matching_files() {
+    let repo_tmp = TempDir::new().unwrap();
+    let session_tmp = TempDir::new().unwrap();
+    let (_repo, _, _) = setup_repo_with_generated_and_source(&repo_tmp, &session_tmp);
+
+    let report = run_pipeline_with_ignore(
+        repo_tmp.path(),
+        session_tmp.path(),
+        &["src/generated.rs".to_string()],
+    );
+
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|entry| entry.file != Path::new("src/generated.rs"))
+    );
+    let hand = file_report(&report, "src/hand.rs");
+    assert_eq!(hand.claude_lines, 2);
+    assert_eq!(report.total_changed_lines, 2);
+}
+
+#[test]
+fn cli_ignore_and_file_patterns_combine() {
+    let repo_tmp = TempDir::new().unwrap();
+    let session_tmp = TempDir::new().unwrap();
+    let (_repo, _, _) = setup_repo_with_generated_and_source(&repo_tmp, &session_tmp);
+
+    fs::write(
+        repo_tmp.path().join(".cc-ratioignore"),
+        "src/generated.rs\n",
+    )
+    .unwrap();
+
+    let report = run_pipeline_with_ignore(
+        repo_tmp.path(),
+        session_tmp.path(),
+        &["src/hand.rs".to_string()],
+    );
+
+    assert!(report.files.is_empty());
+    assert_eq!(report.total_changed_lines, 0);
+}
+
+#[test]
+fn cli_accepts_repeated_ignore_flag() {
+    let repo_tmp = TempDir::new().unwrap();
+    let session_tmp = TempDir::new().unwrap();
+    let (_repo, _, _) = setup_repo_with_generated_and_source(&repo_tmp, &session_tmp);
+
+    let output = AssertCommand::cargo_bin("cc-ratio")
+        .unwrap()
+        .current_dir(repo_tmp.path())
+        .arg("--session-dir")
+        .arg(session_tmp.path())
+        .arg("--json")
+        .arg("--ignore")
+        .arg("src/generated.rs")
+        .arg("--ignore")
+        .arg("*.md")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let stdout = String::from_utf8(output).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let files = parsed["files"].as_array().unwrap();
+    assert!(
+        files
+            .iter()
+            .all(|entry| entry["file"] != "src/generated.rs"),
+        "stdout should omit ignored file, got {stdout}"
+    );
+    assert!(
+        files.iter().any(|entry| entry["file"] == "src/hand.rs"),
+        "stdout should include kept file, got {stdout}"
+    );
 }
