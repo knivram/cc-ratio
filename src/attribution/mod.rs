@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use git2::{DiffOptions, Oid, Repository};
 
 use crate::diff::{AuthoredHunk, AuthoredHunkKind};
+use crate::ignore_paths::IgnoreMatcher;
 
 const SINGLE_ANCHOR_WINDOW_MULTIPLIER: usize = 3;
 const SINGLE_ANCHOR_WINDOW_MIN: usize = 32;
@@ -48,9 +49,13 @@ struct AnchorBlock {
 pub fn attribute_head(
     repo: &Repository,
     hunks: &[AuthoredHunk],
+    ignore: &IgnoreMatcher,
 ) -> Result<Vec<HeadFileAttribution>> {
     let mut grouped = BTreeMap::<PathBuf, Vec<AuthoredHunk>>::new();
     for hunk in hunks {
+        if ignore.is_ignored(&hunk.file) {
+            continue;
+        }
         grouped
             .entry(hunk.file.clone())
             .or_default()
@@ -92,6 +97,7 @@ pub fn classify_branch_diff(
     repo: &Repository,
     merge_base: Oid,
     attributions: &[HeadFileAttribution],
+    ignore: &IgnoreMatcher,
 ) -> Result<ClassificationReport> {
     let base_tree = repo
         .find_commit(merge_base)
@@ -137,6 +143,10 @@ pub fn classify_branch_diff(
             else {
                 return true;
             };
+
+            if ignore.is_ignored(&path) {
+                return true;
+            }
 
             let entry = file_counts
                 .entry(path.clone())
@@ -1493,6 +1503,7 @@ export function FileBreakdownSection() {
                 edit_hunk(&["final"], &["start"], &["end"], 0),
                 edit_hunk(&["final"], &["start"], &["end"], 1),
             ],
+            &IgnoreMatcher::empty(),
         )
         .unwrap();
 
@@ -1524,7 +1535,12 @@ export function FileBreakdownSection() {
         let tmp = TempDir::new().unwrap();
         let repo = init_repo(tmp.path());
 
-        let attributions = attribute_head(&repo, &[edit_hunk(&["x"], &[], &[], 0)]).unwrap();
+        let attributions = attribute_head(
+            &repo,
+            &[edit_hunk(&["x"], &[], &[], 0)],
+            &IgnoreMatcher::empty(),
+        )
+        .unwrap();
 
         assert!(attributions.is_empty());
     }

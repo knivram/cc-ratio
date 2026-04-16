@@ -9,6 +9,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
 git2 = "0.20"
+ignore = "0.4"
 owo-colors = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
